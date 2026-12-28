@@ -51,6 +51,12 @@ go build -o bin/macemu-patcher .
 ./bin/macemu-patcher
 ```
 
+Or build all platforms (Windows amd64, Linux amd64/arm64, macOS Universal `.app`) at once:
+```bash
+./build-all.sh
+# Outputs in bin/dist/
+```
+
 Or run in development mode with live reload:
 ```bash
 wails3 dev
