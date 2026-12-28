@@ -50,6 +50,20 @@ Enhance visual quality with GLSL shaders.
   - Click the **Gear Icon** next to a shader to adjust parameters (e.g., scanline intensity, blur, curvature) via sliders.
   - Parameters are saved per-profile.
 
+## macemu Patcher & Builder (`macemu-patcher/`)
+
+A cross-platform **Go + Wails3 (Svelte 5 + TypeScript)** desktop tool that replaces fragile static `.patch` scripts with an **active semantic patch engine** and automated build pipeline for **Windows, macOS, and Linux**.
+
+- **Active Semantic Patch Engine**: Locates C/C++ scopes, `configure.ac`, Windows `Makefile.in`, and macOS Xcode `project.pbxproj` anchors dynamically (resilient to upstream `kanjitalk755/macemu` updates), with Unified Diff preview, idempotency checks, and atomic rollback.
+- **Cross-Platform GLSL Shader Patch (Linux · macOS · Windows)**:
+  - Linux (`-lGL`), macOS (`OpenGL.framework` + `SDL_GL_GetProcAddress` + Xcode `.app` builds), Windows (MSYS2 `mingw64`/`mingw32` + dynamic OpenGL 2.0/FBO loader via `SDL_GL_GetProcAddress`, zero GLEW/GLAD dependency).
+- **Multi-Language SDL Clipboard Patch**:
+  - Basilisk II bidirectional (`name_encoding` support for Korean EUC-KR, Japanese, Chinese, etc.) on Linux (default) and Windows (optional); macOS keeps native Cocoa clipboard.
+  - SheepShaver Mac → Host unidirectional clipboard on Linux (no guest extension required).
+- **Automated Toolchain & Build Pipeline**: Checks/installs compilers and dependencies (Xcode + `SDL2.framework` + Homebrew `gmp`/`mpfr` on macOS, MSYS2/MinGW on Windows, `apt`/`dnf`/`pacman` on Linux), clones/updates `kanjitalk755/macemu`, patches, and compiles both **Basilisk II** and **SheepShaver**.
+
+See [`macemu-patcher/README.md`](macemu-patcher/README.md) for build and usage details.
+
 ## Screenshots
 
 ![screenshot](screenshot.gif)
