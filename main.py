@@ -10,6 +10,7 @@ import sys
 import os
 import subprocess
 import json
+import tempfile
 from pathlib import Path
 from qtpy.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -17,7 +18,7 @@ from qtpy.QtWidgets import (
     QComboBox, QListWidget, QListWidgetItem, QGroupBox, QFormLayout,
     QFileDialog, QMessageBox, QToolBar, QSplitter, QFrame, QDoubleSpinBox,
     QSizePolicy, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-    QScrollArea, QGridLayout, QDialog, QStyledItemDelegate, QInputDialog,
+    QScrollArea, QGridLayout, QDialog, QStyledItemDelegate, QStyle, QInputDialog,
     QButtonGroup
 )
 from qtpy.QtCore import Qt, QSettings, QSize, QTimer
@@ -195,6 +196,11 @@ TRANSLATIONS = {
         'copyright': '© 2026 DINKI\'ssTyle',
         # Messages
         'config_saved': 'Configuration saved and reloaded successfully!',
+        'unsaved_title': 'Unsaved Changes',
+        'unsaved_msg': 'There are unsaved changes.\nDo you want to save them before starting?',
+        'save_and_run': 'Save and Run',
+        'run_once': 'Run Once Without Saving',
+        'cancel': 'Cancel',
         'error': 'Error',
         'save': 'Save',
         'save_as': 'Save As',
@@ -332,6 +338,11 @@ TRANSLATIONS = {
         'version': '버전 2.0',
         'copyright': '© 2026 DINKI\'ssTyle',
         'config_saved': '설정이 저장되고 새로고침되었습니다!',
+        'unsaved_title': '저장되지 않은 변경 사항',
+        'unsaved_msg': '저장되지 않은 변경 사항이 있습니다.\n변경 사항을 저장하시겠습니까?',
+        'save_and_run': '저장 후 실행',
+        'run_once': '저장 없이 한 번만 실행',
+        'cancel': '취소',
         'error': '오류',
         'save': '저장',
         'save_as': '다른 이름으로 저장',
@@ -469,6 +480,11 @@ TRANSLATIONS = {
         'version': '版本 2.0',
         'copyright': '© 2026 DINKI\'ssTyle',
         'config_saved': '配置已保存并重新加载!',
+        'unsaved_title': '未保存的更改',
+        'unsaved_msg': '有未保存的更改。\n是否在启动前保存？',
+        'save_and_run': '保存并运行',
+        'run_once': '不保存，仅运行一次',
+        'cancel': '取消',
         'error': '错误',
         'save': '保存',
         'save_as': '另存为',
@@ -594,6 +610,11 @@ TRANSLATIONS = {
         'version': 'バージョン 2.0',
         'copyright': '© 2026 DINKI\'ssTyle',
         'config_saved': '設定が保存され、再読み込みされました!',
+        'unsaved_title': '未保存の変更',
+        'unsaved_msg': '保存されていない変更があります。\n起動前に保存しますか？',
+        'save_and_run': '保存して実行',
+        'run_once': '保存せずに一度だけ実行',
+        'cancel': 'キャンセル',
         'error': 'エラー',
         'save': '保存',
         'save_as': '名前を付けて保存',
@@ -719,6 +740,11 @@ TRANSLATIONS = {
         'version': 'Versión 2.0',
         'copyright': '© 2026 DINKI\'ssTyle',
         'config_saved': '¡Configuración guardada y recargada!',
+        'unsaved_title': 'Cambios sin guardar',
+        'unsaved_msg': 'Hay cambios sin guardar.\n¿Desea guardarlos antes de iniciar?',
+        'save_and_run': 'Guardar y ejecutar',
+        'run_once': 'Ejecutar una vez sin guardar',
+        'cancel': 'Cancelar',
         'error': 'Error',
         'save': 'Guardar',
         'launch': 'Iniciar',
@@ -827,8 +853,26 @@ class ConfigParser:
         return ','.join([f"{k}={v}" for k, v in params.items()])
     
     @staticmethod
-    def save(filepath: str, config: dict):
-        """Save configuration dictionary to file."""
+    def read_unmanaged_lines(filepath: str, config: dict) -> list:
+        """Return lines of an existing file that this editor does not manage (e.g. xpram)."""
+        if not os.path.exists(filepath):
+            return []
+        # title/model are omitted from config when the user clears them
+        managed = set(config) | {'disk', '#disk', 'cdrom', '#cdrom', 'shader', '#shader', 'title', '#model'}
+        with open(filepath, 'r') as f:
+            lines = [line.strip() for line in f]
+        return [line for line in lines if line and line.split(' ', 1)[0] not in managed]
+
+    @staticmethod
+    def save(filepath: str, config: dict, source: str = None, exclude: tuple = ()):
+        """Save configuration dictionary to file.
+        
+        Entries the editor does not manage are carried over from source
+        (default: the file being overwritten), except keys in exclude.
+        """
+        unmanaged = [line for line in ConfigParser.read_unmanaged_lines(source or filepath, config)
+                     if line.split(' ', 1)[0] not in exclude]
+        
         with open(filepath, 'w') as f:
             # Write disks
             for disk_entry in config.get('disks', []):
@@ -861,6 +905,9 @@ class ConfigParser:
                 if isinstance(value, bool):
                     value = 'true' if value else 'false'
                 f.write(f"{key} {value}\n")
+            
+            for line in unmanaged:
+                f.write(f"{line}\n")
 
 
 # ============================================================================
@@ -872,26 +919,34 @@ class ConfigParser:
 # ============================================================================
 
 class PathDelegate(QStyledItemDelegate):
+    """Shows a path as "/start/of/path…/filename", keeping the file name visible."""
+
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
-        path = index.data()
-        if path and isinstance(path, str):
-            # Show only .../parent/filename
-            if os.path.sep in path:
-                parts = path.split(os.path.sep)
-                if len(parts) > 2:
-                    # Linux/Unix paths start with empty string due to leading /
-                    # e.g. /home/user -> ['', 'home', 'user']
-                    # We want the last two parts
-                    option.text = f"...{os.path.sep}{parts[-2]}{os.path.sep}{parts[-1]}"
-                else:
-                    option.text = path
-            
-    def paint(self, painter, option, index):
-        # We don't need ElideLeft anymore since we manually shortened it, 
-        # but keep ElideMiddle just in case the shortened path is still too long
+        # Without this, long paths wrap at '-' and only the first line is shown
+        option.features &= ~option.ViewItemFeature.WrapText
         option.textElideMode = Qt.ElideMiddle
-        super().paint(painter, option, index)
+        
+        path = index.data()
+        if not isinstance(path, str) or not path:
+            return
+        
+        style = option.widget.style() if option.widget else QApplication.style()
+        text_rect = style.subElementRect(QStyle.SE_ItemViewItemText, option, option.widget)
+        margin = style.pixelMetric(QStyle.PM_FocusFrameHMargin, option, option.widget) + 1
+        width = text_rect.width() - 2 * margin
+        if width > 0:
+            option.text = self.shorten(path, option.fontMetrics, width)
+
+    @staticmethod
+    def shorten(path, metrics, width):
+        if metrics.horizontalAdvance(path) <= width:
+            return path
+        directory, name = os.path.split(path)
+        name = os.path.sep + name
+        head = metrics.elidedText(directory, Qt.ElideRight, width - metrics.horizontalAdvance(name))
+        # Not even "…/filename" fits: shorten the file name itself
+        return head + name if head else metrics.elidedText(name[1:], Qt.ElideMiddle, width)
 
 
 # ============================================================================
@@ -1415,7 +1470,7 @@ class GraphicsTab(QWidget):
         self.shader_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.shader_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.shader_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.shader_table.setTextElideMode(Qt.ElideLeft)
+        self.shader_table.setItemDelegateForColumn(0, PathDelegate(self.shader_table))
         shader_layout.addWidget(self.shader_table)
         
         # Shader Buttons
@@ -1455,6 +1510,7 @@ class GraphicsTab(QWidget):
         # Path item
         path_item = QTableWidgetItem(path)
         path_item.setFlags(path_item.flags() ^ Qt.ItemIsEditable) # Make read-only
+        path_item.setToolTip(path)
         self.shader_table.setItem(row, 0, path_item)
         
         # Gear Button
@@ -1524,6 +1580,7 @@ class GraphicsTab(QWidget):
     def _swap_rows(self, row1, row2):
         # Swap content
         path1 = self.shader_table.item(row1, 0).text()
+        path2 = self.shader_table.item(row2, 0).text()
         # Gear button doesn't store state, just reference to row, but row changes logic handles it by button position.
         # But we must recreate widgets or swap them. QTableWidget doesn't support swapping widgets easily.
         # It's easier to rebuild the rows or just swap values. But Button has connection.
@@ -1531,10 +1588,12 @@ class GraphicsTab(QWidget):
         chk1 = self.shader_table.cellWidget(row1, 2).findChild(QCheckBox).isChecked()
         chk2 = self.shader_table.cellWidget(row2, 2).findChild(QCheckBox).isChecked()
         
-        self.shader_table.item(row1, 0).setText(self.shader_table.item(row2, 0).text())
+        self.shader_table.item(row1, 0).setText(path2)
+        self.shader_table.item(row1, 0).setToolTip(path2)
         self.shader_table.cellWidget(row1, 2).findChild(QCheckBox).setChecked(chk2)
         
         self.shader_table.item(row2, 0).setText(path1)
+        self.shader_table.item(row2, 0).setToolTip(path1)
         self.shader_table.cellWidget(row2, 2).findChild(QCheckBox).setChecked(chk1)
         # Note: Gear button is identical on all rows, no state to swap.
     
@@ -2622,6 +2681,7 @@ class EmulatorTab(QWidget):
         super().__init__()
         self.emulator_type = emulator_type
         self.config = {}
+        self.saved_state = None  # Values as last loaded or saved
         self.init_ui()
     
     def init_ui(self):
@@ -2731,6 +2791,16 @@ class EmulatorTab(QWidget):
         # Update left panel model icon
         model_image = self.misc_tab.get_current_model_image()
         self.left_panel.set_model_icon(model_image)
+        
+        self.mark_saved()
+    
+    def mark_saved(self):
+        """Remember the current values as the saved state."""
+        self.saved_state = self.save_config()
+    
+    def is_modified(self) -> bool:
+        """Whether the user changed anything since the last load or save."""
+        return self.saved_state is not None and self.save_config() != self.saved_state
     
     def save_config(self) -> dict:
         config = {}
@@ -3509,7 +3579,9 @@ class PrefsEditor(QMainWindow):
             # Save current state to new file
             tab = self.basilisk_tab if emu_type == 'basilisk' else self.sheepshaver_tab
             cfg = tab.save_config()
-            ConfigParser.save(new_path, cfg)
+            # The new profile must not share the original profile's PRAM file
+            ConfigParser.save(new_path, cfg, source=self.active_configs.get(emu_type), exclude=('xpram',))
+            tab.mark_saved()
             
             # Refresh profiles and select the new one
             self.refresh_profiles(emu_type)
@@ -3528,6 +3600,35 @@ class PrefsEditor(QMainWindow):
         dlg = AboutDialog(self)
         dlg.exec()
     
+    def ask_unsaved_changes(self):
+        """Ask how to start with unsaved changes. Returns 'save', 'once' or None (cancelled)."""
+        box = QMessageBox(self)
+        # Native macOS alerts do not reliably honor the default button
+        if hasattr(QMessageBox, 'Option'):
+            box.setOption(QMessageBox.Option.DontUseNativeDialog)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(tr('unsaved_title'))
+        box.setText(tr('unsaved_msg'))
+        save_btn = box.addButton(tr('save_and_run'), QMessageBox.AcceptRole)
+        once_btn = box.addButton(tr('run_once'), QMessageBox.AcceptRole)
+        cancel_btn = box.addButton(tr('cancel'), QMessageBox.RejectRole)
+        box.setDefaultButton(once_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+        
+        if box.clickedButton() == save_btn:
+            return 'save'
+        if box.clickedButton() == once_btn:
+            return 'once'
+        return None
+
+    def write_temporary_config(self, config_path, config):
+        """Write config to a temporary file for a single run and return its path."""
+        fd, temp_path = tempfile.mkstemp(prefix='EmulatorPrefs_', suffix='_prefs')
+        os.close(fd)
+        ConfigParser.save(temp_path, config, source=config_path)
+        return temp_path
+
     def launch_emulator(self, emulator_type: str):
         if emulator_type == 'basilisk':
             exe_path = self.settings_tab.basilisk_exe.text()
@@ -3545,8 +3646,22 @@ class PrefsEditor(QMainWindow):
         if not config_path or not os.path.exists(config_path):
             QMessageBox.critical(self, tr('error'), f"Config file not found:\n{config_path}")
             return
+        
+        tab = self.basilisk_tab if emulator_type == 'basilisk' else self.sheepshaver_tab
+        action = None
+        if tab.is_modified():
+            action = self.ask_unsaved_changes()
+            if action is None:
+                return
             
         try:
+            if action == 'save':
+                config = tab.save_config()
+                ConfigParser.save(config_path, config)
+                tab.load_config(config)  # Update left panel title
+            elif action == 'once':
+                config_path = self.write_temporary_config(config_path, tab.save_config())
+            
             # Arguments: --config <path> is standard for many, let's assume direct path or arg
             # BasiliskII/SheepShaver usually accept config file as argument or --config
             # Let's try passing the config file path as the first argument
@@ -3555,29 +3670,19 @@ class PrefsEditor(QMainWindow):
             # Checking documentation implies they might just take the path.
             # But let's assume standard behavior.
             
-            # Use subprocess Popen
-            import subprocess
-            subprocess.Popen([exe_path, "--config", config_path], cwd=os.path.dirname(exe_path))
+            app_path = exe_path.rstrip('/')
+            if sys.platform == 'darwin' and app_path.endswith('.app'):
+                # A .app bundle is a directory, so it must be launched through 'open'
+                result = subprocess.run(
+                    ['open', '-n', '-a', app_path, '--args', '--config', os.path.abspath(config_path)],
+                    capture_output=True, text=True)
+                if result.returncode != 0:
+                    raise RuntimeError(result.stderr.strip() or f"open exited with code {result.returncode}")
+            else:
+                subprocess.Popen([exe_path, "--config", config_path], cwd=os.path.dirname(exe_path))
             
         except Exception as e:
             QMessageBox.critical(self, tr('error'), f"Failed to launch:\n{e}")
-            
-            # Launch emulator
-            if sys.platform == 'darwin' and exe.endswith('.app'):
-                # Use 'open' command for macOS .app bundles
-                args = ['open', '-n', '-a', exe]
-                if cfg:
-                    args.extend(['--args', '--config', cfg])
-            else:
-                # Standard binary execution
-                args = [exe]
-                if cfg:
-                    args.extend(['--config', cfg])
-            
-            subprocess.Popen(args, start_new_session=True)
-            
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to launch emulator:\n{e}")
     
     def show_about(self):
         """Show About dialog."""
