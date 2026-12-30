@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# cmd.exe needs CRLF to find labels reliably; bash needs LF
+build_windows.bat text eol=crlf
+build_linux.sh text eol=lf
+build_macos.sh text eol=lf

@@ -6,29 +6,40 @@ set -e
 
 echo "=== Building Sheepshaver & Basilisk II Preferences Editor for Linux ==="
 
+# Always work in the project folder
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
 # Check for required tools
-if ! command -v python3 &> /dev/null; then
-    echo "Error: python3 is not installed"
+if ! command -v uv &> /dev/null && ! command -v python3 &> /dev/null; then
+    echo "Error: neither uv nor python3 is installed"
     exit 1
 fi
 
-# Create virtual environment if not exists
-if [ ! -d ".venv" ]; then
-    echo "Creating virtual environment..."
-    python3 -m venv .venv
+# Remove virtual environment if it is broken (e.g. its Python was removed)
+if [ -d "venv" ] && ! venv/bin/python -m pip --version &> /dev/null; then
+    echo "Virtual environment is broken, recreating..."
+    rm -rf venv
 fi
 
-# Activate virtual environment
-source .venv/bin/activate
+# Create virtual environment if not exists (prefer uv, fall back to python3)
+# Note: "venv" is for builds only; ".venv" is left alone for development
+if [ ! -d "venv" ]; then
+    echo "Creating virtual environment..."
+    if command -v uv &> /dev/null; then
+        uv venv --seed --python 3.13 venv
+    else
+        python3 -m venv venv
+    fi
+fi
 
 # Install dependencies
 echo "Installing dependencies..."
-pip install --upgrade pip
-pip install qtpy PyQt6 pyinstaller
+venv/bin/python -m pip install --upgrade pip
+venv/bin/python -m pip install --upgrade -r requirements.txt
 
 # Build with PyInstaller (no console, with icon)
 echo "Building executable..."
-pyinstaller --noconfirm --onefile --windowed \
+venv/bin/python -m PyInstaller --noconfirm --onefile --windowed \
     --name "EmulatorPrefs" \
     --add-data "res:res" \
     main.py
